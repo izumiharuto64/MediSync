@@ -5,6 +5,7 @@ MediSync - MiAuth連携 服薬タイムテーブル バックエンドサーバ�
 
 特徴:
   - Python 標準ライブラリのみで動作 (追加インストール不要)
+  - 日本 (JP) 以外からのアクセスを自動ブロック (403 Forbidden)
   - 同じディレクトリの `miauth.html` を UI として配信
   - MiAuth 認証のサーバーサイド検証 (CORS回避 & セッショントークン発行)
   - SQLite (`medisync.db`) によるアカウント別データの永続化と異なる端末・ブラウザ間同期
@@ -19,6 +20,7 @@ import re
 import json
 import uuid
 import time
+import ipaddress
 import sqlite3
 import urllib.request
 import urllib.error
@@ -33,6 +35,48 @@ HOST = os.environ.get("MEDISYNC_HOST", "0.0.0.0")
 PORT = int(os.environ.get("MEDISYNC_PORT", "8000"))
 DB_PATH = os.environ.get("MEDISYNC_DB", "medisync.db")
 HTML_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "miauth.html")
+
+# IPアドレス -> 国コードのキャッシュ (TTL: 24時間)
+GEOIP_CACHE = {}
+GEOIP_CACHE_TTL = 60 * 60 * 24
+
+
+# ==============================================================================
+# 日本限定アクセス制御 (GeoIP 判定)
+# ==============================================================================
+def is_private_or_local_ip(ip_str: str) -> bool:
+    """ローカルループバックやプライベートIPかどうかを判定する"""
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+        return ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+    except ValueError:
+        return False
+
+
+def get_country_code_by_ip(ip_str: str) -> str:
+    """IPアドレスから2文字の国コード(ISO 3166-1 alpha-2)を取得する"""
+    if is_private_or_local_ip(ip_str):
+        return "JP"
+
+    now = time.time()
+    cached = GEOIP_CACHE.get(ip_str)
+    if cached and cached[1] > now:
+        return cached[0]
+
+    # 外部GeoIP APIで国コードを照会 (標準ライブラリのみ使用)
+    url = f"http://ip-api.com/json/{urllib.parse.quote(ip_str)}?fields=status,countryCode"
+    req = urllib.request.Request(url, headers={"User-Agent": "MediSync-GeoGuard/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if data.get("status") == "success":
+                code = str(data.get("countryCode", "")).upper()
+                GEOIP_CACHE[ip_str] = (code, now + GEOIP_CACHE_TTL)
+                return code
+    except Exception as e:
+        print(f"[GeoGuard] IP判定エラー ({ip_str}): {e}")
+
+    return "UNKNOWN"
 
 
 # ==============================================================================
@@ -770,6 +814,53 @@ class MediSyncRequestHandler(BaseHTTPRequestHandler):
         # アクセスログを簡潔に出力
         print(f"[{self.log_date_time_string()}] {self.address_string()} - {format % args}")
 
+    def _get_client_ip(self) -> str:
+        """リバースプロキシやCDNヘッダーを考慮してクライアントのIPアドレスを取得する"""
+        cf_ip = self.headers.get("CF-Connecting-IP")
+        if cf_ip:
+            return cf_ip.strip()
+        xff = self.headers.get("X-Forwarded-For")
+        if xff:
+            return xff.split(",")[0].strip()
+        return self.client_address[0]
+
+    def _enforce_japan_only(self) -> bool:
+        """日本(JP)からのアクセスかどうかを検証し、海外からの場合は403を返してFalseを返す"""
+        # Cloudflare / CloudFront 等の国コードヘッダーがある場合は優先利用
+        header_country = (
+            self.headers.get("CF-IPCountry")
+            or self.headers.get("CloudFront-Viewer-Country")
+            or self.headers.get("X-Country-Code")
+        )
+        if header_country:
+            country = header_country.strip().upper()
+        else:
+            client_ip = self._get_client_ip()
+            country = get_country_code_by_ip(client_ip)
+
+        if country == "JP":
+            return True
+
+        client_ip = self._get_client_ip()
+        print(f"[GeoGuard] 海外アクセスを拒否しました: IP={client_ip}, Country={country}, Path={self.path}")
+
+        if self.path.startswith("/api/"):
+            self._send_json(403, {"error": "Access denied: This service is only available in Japan."})
+        else:
+            html_body = (
+                "<!DOCTYPE html><html lang='ja'><head><meta charset='UTF-8'><title>403 Forbidden</title></head>"
+                "<body style='background:#141318;color:#fff;font-family:sans-serif;display:flex;align-items:center;"
+                "justify-content:center;height:100vh;margin:0;text-align:center;'>"
+                "<div><h1>403 Forbidden</h1><p>このサービスは日本国内からのみアクセス可能です。<br>"
+                "Access from outside Japan is restricted.</p></div></body></html>"
+            ).encode("utf-8")
+            self.send_response(403)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_body)))
+            self.end_headers()
+            self.wfile.write(html_body)
+        return False
+
     def _send_json(self, status_code: int, payload: dict, set_cookie: str = None):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status_code)
@@ -868,6 +959,20 @@ class MediSyncRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        # robots.txt はクローラー拒否応答のためジオブロック前に返す
+        if path == "/robots.txt":
+            robots_body = b"User-agent: *\nDisallow: /\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(robots_body)))
+            self.end_headers()
+            self.wfile.write(robots_body)
+            return
+
+        # 日本以外からのアクセスを禁止
+        if not self._enforce_japan_only():
+            return
+
         # 1. ログイン状態確認 API
         if path == "/api/me":
             account = self._get_authenticated_account()
@@ -924,6 +1029,10 @@ class MediSyncRequestHandler(BaseHTTPRequestHandler):
     # POST リクエスト処理
     # --------------------------------------------------------------------------
     def do_POST(self):
+        # 日本以外からのアクセスを禁止
+        if not self._enforce_japan_only():
+            return
+
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -1100,6 +1209,10 @@ class MediSyncRequestHandler(BaseHTTPRequestHandler):
     # DELETE リクエスト処理 (服薬予定削除)
     # --------------------------------------------------------------------------
     def do_DELETE(self):
+        # 日本以外からのアクセスを禁止
+        if not self._enforce_japan_only():
+            return
+
         parsed = urlparse(self.path)
         if parsed.path != "/api/medications":
             self._send_json(404, {"error": "Not Found"})
@@ -1138,6 +1251,7 @@ def main():
     server = HTTPServer((HOST, PORT), MediSyncRequestHandler)
     print("============================================================")
     print(f" MediSync サーバーを起動しました: http://localhost:{PORT}")
+    print(f" アクセス制限: 日本国内 (JP) のみ許可")
     print(f" UIファイル: {HTML_FILE}")
     print(f" データベース: {os.path.abspath(DB_PATH)}")
     print(" 終了するには Ctrl+C を押してください")
