@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>MediSync - MiAuth対応 服薬タイムテーブル</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans JP', 'sans-serif'],
+                    },
+                    colors: {
+                        proton: {
+                            bg: '#141318',
+                            surface: '#1c1b22',
+                            border: '#2d2b36',
+                            accent: '#e33b67',
+                            accentHover: '#c92e57',
+                            purple: '#6d4aff',
+                            textMuted: '#8e8c99',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* カスタムスクロールバーとタッチ操作最適化 */
+        body {
+            background-color: #141318;
+            color: #ffffff;
+            -webkit-tap-highlight-color: transparent;
+            overscroll-behavior-y: none;
+        }
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+        /* タイムライングリッドの背景線 */
+        .timetable-grid {
+            background-size: 100% 64px;
+            background-image: linear-gradient(to bottom, #2d2b36 1px, transparent 1px);
+        }
+        /* トグルスイッチアニメーション */
+        .toggle-checkbox:checked {
+            right: 0;
+            border-color: #e33b67;
+        }
+        .toggle-checkbox:checked + .toggle-label {
+            background-color: #e33b67;
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col overflow-hidden select-none">
+
+    <!-- ==================== ログイン画面 (MiAuth) ==================== -->
+    <div id="auth-screen" class="fixed inset-0 z-50 bg-proton-bg flex flex-col items-center justify-center p-6 transition-opacity duration-300">
+        <div class="w-full max-w-md bg-proton-surface border border-proton-border rounded-3xl p-8 shadow-2xl">
+            <div class="flex items-center justify-center mb-6">
+                <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-proton-accent to-proton-purple flex items-center justify-center shadow-lg">
+                    <svg class="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z"></path>
+                    </svg>
+                </div>
+            </div>
+            
+            <h1 class="text-2xl font-bold text-center mb-2">MediSync</h1>
+            <p class="text-sm text-proton-textMuted text-center mb-8">
+                Misskeyアカウント（MiAuth）でログインして、<br>すべての端末で服薬スケジュールを同期します。
+            </p>
+
+            <!-- インスタンス入力 -->
+            <div class="space-y-4">
+                <div>
+                    <label class="block text-xs font-medium text-proton-textMuted mb-1.5 ml-1">Misskey サーバー (インスタンス)</label>
+                    <div class="relative flex items-center">
+                        <span class="absolute left-4 text-proton-textMuted text-sm">https://</span>
+                        <input type="text" id="misskey-host" value="misskey.io" placeholder="misskey.io" 
+                            class="w-full bg-proton-bg border border-proton-border rounded-2xl py-3.5 pl-16 pr-4 text-white text-sm focus:outline-none focus:border-proton-accent transition-colors">
+                    </div>
+                    <!-- よく使われるインスタンスのクイック選択 -->
+                    <div class="flex flex-wrap gap-2 mt-2.5">
+                        <button type="button" onclick="setHost('misskey.io')" class="text-xs bg-proton-bg hover:bg-proton-border text-proton-textMuted hover:text-white px-3 py-1.5 rounded-xl border border-proton-border transition">misskey.io</button>
+                        <button type="button" onclick="setHost('misskey.design')" class="text-xs bg-proton-bg hover:bg-proton-border text-proton-textMuted hover:text-white px-3 py-1.5 rounded-xl border border-proton-border transition">misskey.design</button>
+                        <button type="button" onclick="setHost('nijimiss.moe')" class="text-xs bg-proton-bg hover:bg-proton-border text-proton-textMuted hover:text-white px-3 py-1.5 rounded-xl border border-proton-border transition">nijimiss.moe</button>
+                    </div>
+                </div>
+
+                <button id="miauth-start-btn" onclick="startMiAuth()" 
+                    class="w-full bg-gradient-to-r from-proton-accent to-[#ff5277] hover:opacity-95 text-white font-semibold py-4 rounded-2xl shadow-lg shadow-proton-accent/20 flex items-center justify-center gap-2 transition transform active:scale-[0.98]">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15h-2v-6h2v6zm4 0h-2v-6h2v6zm-2-8c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/>
+                    </svg>
+                    <span>MiAuth で認証・ログイン</span>
+                </button>
+
+                <!-- MiAuth 認証確認ステップ (リダイレクト後または別タブ認証後に表示) -->
+                <div id="miauth-verify-box" class="hidden mt-4 p-4 bg-proton-bg border border-proton-accent/50 rounded-2xl space-y-3">
+                    <p class="text-xs text-gray-300 leading-relaxed">
+                        別画面でMisskeyの認証ページを開きました。「アクセスを許可」を押した後、下のボタンを押して同期を完了してください。
+                    </p>
+                    <button id="miauth-check-btn" onclick="verifyMiAuth()" 
+                        class="w-full bg-proton-purple hover:bg-opacity-90 text-white text-sm font-semibold py-3 rounded-xl transition">
+                        認証完了を確認してログイン
+                    </button>
+                </div>
+
+                <!-- テスト・デモ用クイックログイン（サーバーにアカウントがない場合用） -->
+                <div class="pt-4 border-t border-proton-border/60 text-center">
+                    <button type="button" onclick="demoLogin()" class="text-xs text-proton-textMuted hover:text-white underline transition">
+                        アカウントなしでデモ体験（同期ID発行）
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== メインアプリ画面 ==================== -->
+    <div id="app-screen" class="hidden flex-1 flex flex-col h-full overflow-hidden">
+        
+        <!-- トップバー (参考画像のProton Calendar風デザイン) -->
+        <header class="bg-proton-bg border-b border-proton-border px-4 pt-3 pb-2 shrink-0 z-20">
+            <div class="flex items-center justify-between mb-3">
+                <div class="flex items-center gap-3">
+                    <button onclick="openSettingsModal()" class="p-2 -ml-2 rounded-xl hover:bg-proton-surface text-gray-300 transition" aria-label="設定とアカウント">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
+                        </svg>
+                    </button>
+                    <h2 id="current-month-label" class="text-lg font-bold tracking-tight">2026年 11月</h2>
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                    <!-- ブラウザ通知クイックトグル -->
+                    <button id="header-notif-btn" onclick="toggleNotifications()" class="p-2 rounded-xl hover:bg-proton-surface text-proton-textMuted transition relative" title="ブラウザ通知のオン/オフ">
+                        <svg id="notif-icon-off" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0
