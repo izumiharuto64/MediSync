@@ -1,0 +1,1766 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MediSync — ウェブ服薬管理 (Proton Calendar Style)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Noto Sans JP"', 'Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+          },
+          colors: {
+            proton: {
+              bg: '#14121a',
+              surface: '#1b1824',
+              elevated: '#231f30',
+              hover: '#2a263a',
+              border: '#2e293f',
+              muted: '#8f89a6',
+              text: '#f5f3fa',
+              rose: '#e53967',
+              roseHover: '#f04673',
+              purple: '#7c5dfa',
+              teal: '#2ec4b6',
+              amber: '#f59e0b'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* Proton Calendar風のカスタムスクロールバー＆タイムライン微調整 */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #14121a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #2e293f;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #423b59;
+    }
+    .hour-row {
+      height: 60px;
+    }
+    .fab-shadow {
+      box-shadow: 0 10px 25px -5px rgba(229, 57, 103, 0.45), 0 4px 10px -2px rgba(0, 0, 0, 0.5);
+    }
+  </style>
+</head>
+<body class="bg-proton-bg text-proton-text antialiased selection:bg-proton-rose/30 selection:text-white overflow-x-hidden">
+  <!-- アプリケーションルート -->
+  <div id="app" class="min-h-screen flex flex-col max-w-4xl mx-auto relative border-x border-proton-border/50 bg-proton-bg shadow-2xl">
+    <!-- 動的描画領域 -->
+  </div>
+
+  <!-- トースト通知コンテナ -->
+  <div id="toast-container" class="fixed top-4 left-1/2 -translate-x-1/2 z-[100] flex flex-col gap-2 w-[92%] max-w-md pointer-events-none"></div>
+
+  <script>
+    /**
+     * MediSync — ウェブ服薬管理アプリケーション
+     * 機能:
+     * 1. MiAuth認証フロー（インスタンス指定、セッション生成、承認シミュレーション、ログアウト）
+     * 2. GDPR適用国アクセス制限（EU/EEA国・タイムゾーン自動判定＋地域シミュレータによる検証）
+     * 3. Proton Calendar風ダークUI（12月 2026、月7〜日13、GMT+9、時間軸タイムライン、現在時刻ライン、ローズ色の'+'FAB、服薬済/スキップ切替）
+     * 4. アカウント単位でのセッション間同期（localStorage + BroadcastChannel + 同期ステータス表示）
+     * 5. 追加モーダルでの「その一回」と「繰り返す」の選択（毎日・毎週・曜日指定対応）
+     */
+
+    // =========================================================================
+    // 1. 定数・マスターデータ定義
+    // =========================================================================
+    const GDPR_COUNTRIES = [
+      { code: 'DE', name: 'ドイツ (Germany)', tz: ['Europe/Berlin'] },
+      { code: 'FR', name: 'フランス (France)', tz: ['Europe/Paris'] },
+      { code: 'NL', name: 'オランダ (Netherlands)', tz: ['Europe/Amsterdam'] },
+      { code: 'IT', name: 'イタリア (Italy)', tz: ['Europe/Rome'] },
+      { code: 'ES', name: 'スペイン (Spain)', tz: ['Europe/Madrid'] },
+      { code: 'SE', name: 'スウェーデン (Sweden)', tz: ['Europe/Stockholm'] },
+      { code: 'PL', name: 'ポーランド (Poland)', tz: ['Europe/Warsaw'] },
+      { code: 'IE', name: 'アイルランド (Ireland)', tz: ['Europe/Dublin'] },
+      { code: 'BE', name: 'ベルギー (Belgium)', tz: ['Europe/Brussels'] },
+      { code: 'AT', name: 'オーストリア (Austria)', tz: ['Europe/Vienna'] },
+      { code: 'DK', name: 'デンマーク (Denmark)', tz: ['Europe/Copenhagen'] },
+      { code: 'FI', name: 'フィンランド (Finland)', tz: ['Europe/Helsinki'] },
+      { code: 'PT', name: 'ポルトガル (Portugal)', tz: ['Europe/Lisbon'] },
+      { code: 'GR', name: 'ギリシャ (Greece)', tz: ['Europe/Athens'] },
+      { code: 'NO', name: 'ノルウェー (EEA / Norway)', tz: ['Europe/Oslo'] },
+      { code: 'IS', name: 'アイスランド (EEA / Iceland)', tz: ['Atlantic/Reykjavik'] },
+      { code: 'LI', name: 'リヒテンシュタイン (EEA)', tz: ['Europe/Vaduz'] }
+    ];
+
+    const NON_GDPR_REGIONS = [
+      { code: 'JP', name: '日本 (Japan / GMT+9)', tz: ['Asia/Tokyo'] },
+      { code: 'US', name: 'アメリカ合衆国 (United States)', tz: ['America/New_York', 'America/Los_Angeles', 'America/Chicago'] },
+      { code: 'CA', name: 'カナダ (Canada)', tz: ['America/Toronto', 'America/Vancouver'] },
+      { code: 'AU', name: 'オーストラリア (Australia)', tz: ['Australia/Sydney'] },
+      { code: 'SG', name: 'シンガポール (Singapore)', tz: ['Asia/Singapore'] },
+      { code: 'KR', name: '韓国 (South Korea)', tz: ['Asia/Seoul'] }
+    ];
+
+    const QUICK_MISSKEY_INSTANCES = ['misskey.io', 'misskey.design', 'nijimiss.moe'];
+
+    const STORAGE_KEYS = {
+      SESSION: 'medisync_miauth_session_v1',
+      REGION_OVERRIDE: 'medisync_region_override_v1',
+      ACCOUNT_PREFIX: 'medisync_account_data_v1_'
+    };
+
+    const MED_COLORS = [
+      { id: 'rose', label: 'ローズ（重要・朝）', bg: 'bg-rose-500/20', border: 'border-rose-500/70', text: 'text-rose-200', dot: 'bg-rose-500' },
+      { id: 'purple', label: 'パープル（定期）', bg: 'bg-purple-500/20', border: 'border-purple-500/70', text: 'text-purple-200', dot: 'bg-purple-500' },
+      { id: 'teal', label: 'ティール（サプリ）', bg: 'bg-teal-500/20', border: 'border-teal-500/70', text: 'text-teal-200', dot: 'bg-teal-400' },
+      { id: 'amber', label: 'アンバー（頓服）', bg: 'bg-amber-500/20', border: 'border-amber-500/70', text: 'text-amber-200', dot: 'bg-amber-400' }
+    ];
+
+    const DAY_LABELS_MON_FIRST = ['月', '火', '水', '木', '金', '土', '日'];
+    const SYNC_CHANNEL_NAME = 'medisync_cross_session_sync_channel';
+    const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(SYNC_CHANNEL_NAME) : null;
+
+    // =========================================================================
+    // 2. アプリケーション状態
+    // =========================================================================
+    const state = {
+      session: null,
+      region: { code: 'JP', name: '日本 (Japan / GMT+9)', isGdpr: false, source: 'auto' },
+      selectedDate: '2026-12-07',
+      viewMode: 'day', // 'day' | 'week' | 'month'
+      searchQuery: '',
+      showSearchBar: false,
+      showDrawer: false,
+      showMiAuthModal: false,
+      showAddModal: false,
+      showRegionModal: false,
+      detailMedId: null,
+      lastSyncedAt: null,
+      miAuthStep: 'input', // 'input' | 'approve'
+      miAuthDraft: {
+        host: 'misskey.io',
+        username: '',
+        sessionToken: '',
+        authUrl: ''
+      },
+      addForm: {
+        name: '',
+        dosage: '1錠',
+        dateStr: '2026-12-07',
+        time: '21:30',
+        repeatMode: 'once', // 'once' | 'repeat'
+        repeatFrequency: 'daily', // 'daily' | 'weekly' | 'custom_days'
+        repeatDays: [1, 2, 3, 4, 5, 6, 0],
+        colorId: 'rose',
+        notes: ''
+      },
+      medications: [],
+      intakeLogs: {}
+    };
+
+    // =========================================================================
+    // 3. ユーティリティ関数
+    // =========================================================================
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const el = document.createElement('div');
+      const colorClass =
+        type === 'error'
+          ? 'bg-rose-950/95 border-rose-500/70 text-rose-100'
+          : type === 'success'
+            ? 'bg-emerald-950/95 border-emerald-500/70 text-emerald-100'
+            : 'bg-proton-elevated/95 border-proton-purple/60 text-white';
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-xl text-xs sm:text-sm font-medium backdrop-blur-md transition-all duration-300 ${colorClass}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(-6px)';
+        setTimeout(() => el.remove(), 250);
+      }, 3000);
+    }
+
+    function getColorScheme(colorId) {
+      return MED_COLORS.find(c => c.id === colorId) || MED_COLORS[0];
+    }
+
+    function parseLocalDate(dateStr) {
+      const [y, m, d] = (dateStr || '2026-12-07').split('-').map(Number);
+      return new Date(y, (m || 1) - 1, d || 1);
+    }
+
+    function formatDateStr(dateObj) {
+      const y = dateObj.getFullYear();
+      const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+      const d = String(dateObj.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function addDaysToDateStr(dateStr, deltaDays) {
+      const dt = parseLocalDate(dateStr);
+      dt.setDate(dt.getDate() + deltaDays);
+      return formatDateStr(dt);
+    }
+
+    function getTodayDateStr() {
+      try {
+        const now = new Date();
+        const jstMs = now.getTime() + 9 * 60 * 60 * 1000;
+        const jst = new Date(jstMs);
+        const y = jst.getUTCFullYear();
+        const m = String(jst.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(jst.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      } catch (e) {
+        return '2026-12-08';
+      }
+    }
+
+    function formatYearMonthJp(dateStr) {
+      const dt = parseLocalDate(dateStr);
+      return `${dt.getMonth() + 1}月 ${dt.getFullYear()}`;
+    }
+
+    function getWeekDatesMondayStart(dateStr) {
+      const base = parseLocalDate(dateStr);
+      const day = base.getDay(); // 0=日, 1=月...
+      const diffToMonday = day === 0 ? -6 : 1 - day;
+      const monday = new Date(base);
+      monday.setDate(base.getDate() + diffToMonday);
+      const days = [];
+      for (let i = 0; i < 7; i++) {
+        const cur = new Date(monday);
+        cur.setDate(monday.getDate() + i);
+        days.push({
+          dateStr: formatDateStr(cur),
+          dayNum: cur.getDate(),
+          dow: cur.getDay(),
+          label: DAY_LABELS_MON_FIRST[i]
+        });
+      }
+      return days;
+    }
+
+    function getMonthGridMondayStart(dateStr) {
+      const base = parseLocalDate(dateStr);
+      const year = base.getFullYear();
+      const month = base.getMonth();
+      const firstDay = new Date(year, month, 1);
+      const firstDow = firstDay.getDay();
+      const offset = firstDow === 0 ? -6 : 1 - firstDow;
+      const gridStart = new Date(year, month, 1 + offset);
+      const cells = [];
+      for (let i = 0; i < 42; i++) {
+        const cur = new Date(gridStart);
+        cur.setDate(gridStart.getDate() + i);
+        cells.push({
+          dateStr: formatDateStr(cur),
+          dayNum: cur.getDate(),
+          inCurrentMonth: cur.getMonth() === month
+        });
+      }
+      return cells;
+    }
+
+    // =========================================================================
+    // 4. GDPR 適用国判定・制限
+    // =========================================================================
+    function detectRegion() {
+      try {
+        const override = localStorage.getItem(STORAGE_KEYS.REGION_OVERRIDE);
+        if (override && override !== 'AUTO') {
+          applyRegionByCode(override, 'manual');
+          return;
+        }
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+        const gdprMatch = GDPR_COUNTRIES.find(c => c.tz.includes(tz)) ||
+          (tz.startsWith('Europe/') && tz !== 'Europe/Moscow' && tz !== 'Europe/Istanbul' && tz !== 'Europe/London'
+            ? { code: 'EU', name: `EU/EEA (${tz})` }
+            : null);
+        if (gdprMatch) {
+          state.region = { code: gdprMatch.code, name: gdprMatch.name, isGdpr: true, source: 'auto' };
+        } else {
+          const nonMatch = NON_GDPR_REGIONS.find(c => c.tz.includes(tz));
+          state.region = {
+            code: nonMatch ? nonMatch.code : 'JP',
+            name: nonMatch ? nonMatch.name : '日本 (Japan / GMT+9)',
+            isGdpr: false,
+            source: 'auto'
+          };
+        }
+      } catch (e) {
+        state.region = { code: 'JP', name: '日本 (Japan / GMT+9)', isGdpr: false, source: 'auto' };
+      }
+    }
+
+    function applyRegionByCode(code, source = 'manual') {
+      const gdpr = GDPR_COUNTRIES.find(c => c.code === code);
+      if (gdpr) {
+        state.region = { code: gdpr.code, name: gdpr.name, isGdpr: true, source };
+        return;
+      }
+      const nonGdpr = NON_GDPR_REGIONS.find(c => c.code === code);
+      if (nonGdpr) {
+        state.region = { code: nonGdpr.code, name: nonGdpr.name, isGdpr: false, source };
+      }
+    }
+
+    function setRegionSimulation(code) {
+      if (code === 'AUTO') {
+        localStorage.removeItem(STORAGE_KEYS.REGION_OVERRIDE);
+        detectRegion();
+      } else {
+        localStorage.setItem(STORAGE_KEYS.REGION_OVERRIDE, code);
+        applyRegionByCode(code, 'manual');
+      }
+      renderApp();
+    }
+
+    // =========================================================================
+    // 5. アカウントデータ＆セッション間同期
+    // =========================================================================
+    function getDefaultSampleMedications() {
+      return [
+        {
+          id: 'med_sample_1',
+          name: 'アムロジピン 5mg',
+          dosage: '1錠',
+          dateStr: '2026-12-07',
+          time: '08:00',
+          repeatMode: 'repeat',
+          repeatFrequency: 'daily',
+          repeatDays: [1, 2, 3, 4, 5, 6, 0],
+          colorId: 'purple',
+          notes: '朝食後に水で服用'
+        },
+        {
+          id: 'med_sample_2',
+          name: 'ビタミンD3 + 亜鉛',
+          dosage: '1粒',
+          dateStr: '2026-12-07',
+          time: '21:30',
+          repeatMode: 'repeat',
+          repeatFrequency: 'daily',
+          repeatDays: [1, 2, 3, 4, 5, 6, 0],
+          colorId: 'rose',
+          notes: '就寝前ルーティン'
+        }
+      ];
+    }
+
+    function getAccountStorageKey(handle) {
+      return STORAGE_KEYS.ACCOUNT_PREFIX + encodeURIComponent((handle || 'guest').toLowerCase());
+    }
+
+    function loadAccountData(handle) {
+      try {
+        const raw = localStorage.getItem(getAccountStorageKey(handle));
+        if (!raw) {
+          const initial = {
+            medications: getDefaultSampleMedications(),
+            intakeLogs: {},
+            updatedAt: Date.now()
+          };
+          localStorage.setItem(getAccountStorageKey(handle), JSON.stringify(initial));
+          state.medications = initial.medications;
+          state.intakeLogs = initial.intakeLogs;
+          state.lastSyncedAt = initial.updatedAt;
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        state.medications = Array.isArray(parsed.medications) ? parsed.medications : [];
+        state.intakeLogs = parsed.intakeLogs && typeof parsed.intakeLogs === 'object' ? parsed.intakeLogs : {};
+        state.lastSyncedAt = parsed.updatedAt || Date.now();
+      } catch (e) {
+        console.error('Failed to load account data:', e);
+        state.medications = getDefaultSampleMedications();
+        state.intakeLogs = {};
+      }
+    }
+
+    function persistAccountData(broadcast = true) {
+      if (!state.session || !state.session.handle) return;
+      try {
+        const now = Date.now();
+        const payload = {
+          medications: state.medications,
+          intakeLogs: state.intakeLogs,
+          updatedAt: now
+        };
+        localStorage.setItem(getAccountStorageKey(state.session.handle), JSON.stringify(payload));
+        state.lastSyncedAt = now;
+        if (broadcast && syncChannel) {
+          syncChannel.postMessage({
+            type: 'ACCOUNT_DATA_UPDATED',
+            handle: state.session.handle,
+            updatedAt: now
+          });
+        }
+      } catch (e) {
+        console.error('Failed to persist account data:', e);
+      }
+    }
+
+    function initCrossSessionListeners() {
+      window.addEventListener('storage', (event) => {
+        if (event.key === STORAGE_KEYS.SESSION) {
+          restoreSession();
+          renderApp();
+        } else if (state.session && event.key === getAccountStorageKey(state.session.handle)) {
+          loadAccountData(state.session.handle);
+          renderApp();
+        }
+      });
+
+      if (syncChannel) {
+        syncChannel.onmessage = (event) => {
+          const msg = event.data;
+          if (!msg) return;
+          if (msg.type === 'SESSION_CHANGED') {
+            restoreSession();
+            renderApp();
+          } else if (msg.type === 'ACCOUNT_DATA_UPDATED' && state.session && msg.handle === state.session.handle) {
+            loadAccountData(state.session.handle);
+            renderApp();
+          }
+        };
+      }
+    }
+
+    // =========================================================================
+    // 6. MiAuth 認証フロー
+    // =========================================================================
+    function restoreSession() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.SESSION);
+        if (!raw) {
+          state.session = null;
+          state.medications = [];
+          state.intakeLogs = {};
+          return;
+        }
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.handle) {
+          state.session = parsed;
+          loadAccountData(parsed.handle);
+        } else {
+          state.session = null;
+        }
+      } catch (e) {
+        state.session = null;
+      }
+    }
+
+    function openMiAuthModal() {
+      state.miAuthStep = 'input';
+      if (state.session) {
+        state.miAuthDraft.host = state.session.host || 'misskey.io';
+        state.miAuthDraft.username = state.session.username || '';
+      }
+      state.showMiAuthModal = true;
+      state.showDrawer = false;
+      renderApp();
+    }
+
+    function handleLoginFormSubmit(event) {
+      if (event) event.preventDefault();
+      startMiAuthSession();
+    }
+
+    function startMiAuthSession() {
+      const host = (state.miAuthDraft.host || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+      const username = (state.miAuthDraft.username || '').trim().replace(/^@/, '');
+      if (!host || !username) {
+        showToast('インスタンスドメインとユーザー名を入力してください', 'error');
+        return;
+      }
+      const token = 'miauth-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+      state.miAuthDraft.host = host;
+      state.miAuthDraft.username = username;
+      state.miAuthDraft.sessionToken = token;
+      state.miAuthDraft.authUrl = `https://${host}/miauth/${token}?name=MediSync&permission=read:account`;
+      state.miAuthStep = 'approve';
+      renderApp();
+    }
+
+    function approveMiAuthCallback() {
+      const { host, username, sessionToken } = state.miAuthDraft;
+      if (!host || !username) return;
+      const handle = `@${username}@${host}`;
+      const sessionObj = {
+        host,
+        username,
+        handle,
+        token: sessionToken || ('miauth-' + Date.now()),
+        loggedInAt: Date.now()
+      };
+      state.session = sessionObj;
+      localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(sessionObj));
+      loadAccountData(handle);
+      state.showMiAuthModal = false;
+      state.miAuthStep = 'input';
+      if (syncChannel) {
+        syncChannel.postMessage({ type: 'SESSION_CHANGED', handle });
+      }
+      showToast(`${handle} でログインしました`, 'success');
+      renderApp();
+    }
+
+    function logoutMiAuth() {
+      state.session = null;
+      state.medications = [];
+      state.intakeLogs = {};
+      state.showDrawer = false;
+      state.showMiAuthModal = false;
+      localStorage.removeItem(STORAGE_KEYS.SESSION);
+      if (syncChannel) {
+        syncChannel.postMessage({ type: 'SESSION_CHANGED', handle: null });
+      }
+      showToast('ログアウトしました', 'info');
+      renderApp();
+    }
+
+    // =========================================================================
+    // 7. 服薬スケジュール判定＆CRUD
+    // =========================================================================
+    function getMedicationsForDate(dateStr) {
+      const targetDate = parseLocalDate(dateStr);
+      const targetDow = targetDate.getDay();
+      const q = (state.searchQuery || '').trim().toLowerCase();
+
+      return state.medications
+        .filter((med) => {
+          if (q) {
+            const hay = `${med.name} ${med.dosage || ''} ${med.notes || ''}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          if (med.repeatMode === 'once') {
+            return med.dateStr === dateStr;
+          }
+          if (med.dateStr && dateStr < med.dateStr) {
+            return false;
+          }
+          if (med.repeatFrequency === 'daily') {
+            return true;
+          }
+          if (med.repeatFrequency === 'weekly') {
+            const startDow = parseLocalDate(med.dateStr || dateStr).getDay();
+            return targetDow === startDow;
+          }
+          if (med.repeatFrequency === 'custom_days') {
+            return Array.isArray(med.repeatDays) && med.repeatDays.includes(targetDow);
+          }
+          return true;
+        })
+        .sort((a, b) => (a.time || '00:00').localeCompare(b.time || '00:00'));
+    }
+
+    function openAddModal(presetHour = null) {
+      state.addForm = {
+        name: '',
+        dosage: '1錠',
+        dateStr: state.selectedDate || getTodayDateStr(),
+        time: presetHour !== null ? `${String(presetHour).padStart(2, '0')}:00` : '21:30',
+        repeatMode: 'once',
+        repeatFrequency: 'daily',
+        repeatDays: [1, 2, 3, 4, 5, 6, 0],
+        colorId: 'rose',
+        notes: ''
+      };
+      state.showAddModal = true;
+      renderApp();
+    }
+
+    function saveNewMedication(event) {
+      if (event) event.preventDefault();
+      const f = state.addForm;
+      const name = (f.name || '').trim();
+      if (!name) {
+        showToast('薬剤名を入力してください', 'error');
+        return;
+      }
+      const newMed = {
+        id: 'med_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        name,
+        dosage: (f.dosage || '').trim() || '1回分',
+        dateStr: f.dateStr || state.selectedDate,
+        time: f.time || '08:00',
+        repeatMode: f.repeatMode === 'repeat' ? 'repeat' : 'once',
+        repeatFrequency: f.repeatFrequency || 'daily',
+        repeatDays: Array.isArray(f.repeatDays) ? [...f.repeatDays] : [1, 2, 3, 4, 5, 6, 0],
+        colorId: f.colorId || 'rose',
+        notes: (f.notes || '').trim()
+      };
+      state.medications.push(newMed);
+      persistAccountData(true);
+      state.showAddModal = false;
+      showToast(
+        newMed.repeatMode === 'repeat' ? `「${name}」を繰り返しスケジュールに追加しました` : `「${name}」をその一回として追加しました`,
+        'success'
+      );
+      renderApp();
+    }
+
+    function setIntakeStatus(medId, dateStr, status) {
+      const key = `${medId}_${dateStr}`;
+      if (status === 'pending') {
+        delete state.intakeLogs[key];
+      } else {
+        state.intakeLogs[key] = { status, updatedAt: Date.now() };
+      }
+      persistAccountData(true);
+      renderApp();
+    }
+
+    function toggleMedicationTaken(medId, dateStr, event) {
+      if (event) event.stopPropagation();
+      const key = `${medId}_${dateStr}`;
+      const current = state.intakeLogs[key]?.status || 'pending';
+      const next = current === 'taken' ? 'pending' : 'taken';
+      setIntakeStatus(medId, dateStr, next);
+    }
+
+    function deleteMedication(medId) {
+      state.medications = state.medications.filter(m => m.id !== medId);
+      Object.keys(state.intakeLogs).forEach((k) => {
+        if (k.startsWith(medId + '_')) delete state.intakeLogs[k];
+      });
+      persistAccountData(true);
+      state.detailMedId = null;
+      showToast('スケジュールを削除しました', 'info');
+      renderApp();
+    }
+
+    function navigateCalendar(direction) {
+      const dt = parseLocalDate(state.selectedDate);
+      if (state.viewMode === 'month') {
+        dt.setMonth(dt.getMonth() + direction);
+        state.selectedDate = formatDateStr(dt);
+      } else if (state.viewMode === 'week') {
+        state.selectedDate = addDaysToDateStr(state.selectedDate, direction * 7);
+      } else {
+        state.selectedDate = addDaysToDateStr(state.selectedDate, direction);
+      }
+      renderApp();
+    }
+
+    function jumpToToday() {
+      state.selectedDate = getTodayDateStr();
+      renderApp();
+    }
+
+    // =========================================================================
+    // 8. 画面コンポーネント描画
+    // =========================================================================
+    function renderGdprBlockedScreen() {
+      return `
+        <div class="min-h-screen flex flex-col items-center justify-center p-6 text-center space-y-6 bg-proton-bg">
+          <div class="w-16 h-16 rounded-2xl bg-proton-rose/20 border border-proton-rose/60 flex items-center justify-center text-proton-rose">
+            <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/>
+            </svg>
+          </div>
+          <div class="max-w-md space-y-2">
+            <h1 class="text-xl font-bold text-white">アクセスが制限されています (451 Unavailable For Legal Reasons)</h1>
+            <p class="text-sm text-proton-muted leading-relaxed">
+              現在のアクセス元地域（<span class="text-white font-semibold">${escapeHtml(state.region.name)}</span>）はGDPR（EU一般データ保護規則）適用対象国であるため、MediSync へのアクセスは禁止されています。
+            </p>
+          </div>
+          <button
+            onclick="state.showRegionModal = true; renderApp();"
+            class="px-4 py-2.5 rounded-xl bg-proton-elevated hover:bg-proton-hover text-xs font-semibold text-white border border-proton-border"
+          >
+            地域判定・アクセス制限設定を確認
+          </button>
+        </div>
+      `;
+    }
+
+    function renderTopHeader() {
+      const weekDays = getWeekDatesMondayStart(state.selectedDate);
+      const todayStr = getTodayDateStr();
+
+      return `
+        <header class="sticky top-0 z-20 bg-proton-surface/95 backdrop-blur-md border-b border-proton-border">
+          <!-- 上段コントロールバー -->
+          <div class="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-proton-border/70">
+            <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <button
+                onclick="state.showDrawer = true; renderApp();"
+                aria-label="メニューを開く"
+                class="p-2 rounded-xl text-proton-text hover:bg-proton-elevated transition shrink-0"
+              >
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>
+                </svg>
+              </button>
+
+              <span class="font-bold text-base sm:text-lg text-white tracking-tight whitespace-nowrap shrink-0">
+                ${escapeHtml(formatYearMonthJp(state.selectedDate))}
+              </span>
+
+              <label class="relative inline-flex items-center justify-center p-2 rounded-xl text-proton-text hover:bg-proton-elevated cursor-pointer shrink-0" title="日付を指定して移動">
+                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5"/>
+                </svg>
+                <input
+                  type="date"
+                  value="${escapeHtml(state.selectedDate)}"
+                  onchange="if(this.value){ state.selectedDate = this.value; renderApp(); }"
+                  class="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
+                />
+              </label>
+
+              <div class="flex items-center border-l border-proton-border pl-1.5 sm:pl-2 gap-0.5 shrink-0">
+                <button
+                  onclick="navigateCalendar(-1)"
+                  aria-label="前へ"
+                  class="p-1.5 sm:p-2 rounded-xl text-proton-text hover:bg-proton-elevated transition shrink-0"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"/>
+                  </svg>
+                </button>
+                <button
+                  onclick="navigateCalendar(1)"
+                  aria-label="次へ"
+                  class="p-1.5 sm:p-2 rounded-xl text-proton-text hover:bg-proton-elevated transition shrink-0"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
+              <button
+                onclick="jumpToToday()"
+                class="px-2.5 py-1.5 rounded-xl bg-proton-elevated hover:bg-proton-hover border border-proton-border text-xs font-semibold text-white transition shrink-0"
+              >
+                今日
+              </button>
+
+              <button
+                onclick="state.showSearchBar = !state.showSearchBar; renderApp();"
+                aria-label="検索"
+                class="p-2 rounded-xl ${state.showSearchBar ? 'bg-proton-purple/25 text-white' : 'text-proton-text hover:bg-proton-elevated'} transition shrink-0"
+              >
+                <svg class="w-4 h-4 sm:w-5 sm:h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
+                </svg>
+              </button>
+
+              <button
+                onclick="openMiAuthModal()"
+                title="MiAuth アカウント同期設定"
+                class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-proton-elevated hover:bg-proton-hover border border-proton-border text-xs font-medium text-proton-purple transition shrink-0"
+              >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6 3h12l4 6-10 12L2 9l4-6z"/>
+                </svg>
+                <span class="hidden sm:inline text-white max-w-[110px] truncate">${escapeHtml(state.session?.username || '同期')}</span>
+              </button>
+            </div>
+          </div>
+
+          ${state.showSearchBar ? `
+            <div class="px-3 sm:px-4 py-2 bg-proton-bg border-b border-proton-border flex items-center gap-2">
+              <input
+                type="text"
+                value="${escapeHtml(state.searchQuery)}"
+                oninput="state.searchQuery = this.value; renderApp();"
+                placeholder="薬剤名・メモで検索..."
+                class="flex-1 bg-proton-elevated border border-proton-border focus:border-proton-purple rounded-xl px-3 py-1.5 text-xs sm:text-sm text-white outline-none"
+              />
+              ${state.searchQuery ? `
+                <button onclick="state.searchQuery = ''; renderApp();" class="text-xs text-proton-muted hover:text-white px-2">クリア</button>
+              ` : ''}
+            </div>
+          ` : ''}
+
+          <!-- 表示切替タブ（日 / 週 / 月） -->
+          <div class="px-3 sm:px-4 py-1.5 bg-proton-bg/80 border-b border-proton-border/60 flex items-center justify-between text-xs">
+            <div class="flex items-center gap-1">
+              ${[
+                { id: 'day', label: '日表示' },
+                { id: 'week', label: '週表示' },
+                { id: 'month', label: '月表示' }
+              ].map(tab => `
+                <button
+                  onclick="state.viewMode = '${tab.id}'; renderApp();"
+                  class="px-2.5 py-1 rounded-lg font-medium transition ${
+                    state.viewMode === tab.id
+                      ? 'bg-proton-elevated text-white border border-proton-border'
+                      : 'text-proton-muted hover:text-white'
+                  }"
+                >
+                  ${tab.label}
+                </button>
+              `).join('')}
+            </div>
+            <div class="text-[11px] text-proton-muted font-mono">
+              ${escapeHtml(state.selectedDate)}
+            </div>
+          </div>
+
+          <!-- 週間日付ストリップ（月〜日） -->
+          <div class="grid grid-cols-7 px-2 sm:px-4 py-2.5 bg-proton-surface">
+            ${weekDays.map((d) => {
+              const isSelected = d.dateStr === state.selectedDate;
+              const isToday = d.dateStr === todayStr;
+              const dayMeds = getMedicationsForDate(d.dateStr);
+              return `
+                <button
+                  onclick="state.selectedDate = '${d.dateStr}'; if(state.viewMode === 'month'){ state.viewMode = 'day'; } renderApp();"
+                  class="flex flex-col items-center gap-1 py-1 rounded-xl transition"
+                >
+                  <span class="text-[11px] font-medium ${isSelected ? 'text-white' : 'text-proton-muted'}">
+                    ${d.label}
+                  </span>
+                  <span class="w-8 h-8 rounded-xl flex items-center justify-center text-sm font-bold transition ${
+                    isSelected
+                      ? 'bg-proton-rose text-white shadow-md shadow-proton-rose/40'
+                      : isToday
+                        ? 'border border-proton-rose/70 text-proton-rose'
+                        : 'text-white hover:bg-proton-elevated'
+                  }">
+                    ${d.dayNum}
+                  </span>
+                  <span class="h-1 flex items-center gap-0.5">
+                    ${dayMeds.slice(0, 3).map(m => `<span class="w-1 h-1 rounded-full ${getColorScheme(m.colorId).dot}"></span>`).join('')}
+                  </span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </header>
+      `;
+    }
+
+    function renderTimelineView() {
+      if (state.viewMode === 'month') {
+        const cells = getMonthGridMondayStart(state.selectedDate);
+        return `
+          <div class="flex-1 p-3 sm:p-4 overflow-y-auto">
+            <div class="grid grid-cols-7 gap-1 mb-1 text-center text-[11px] font-semibold text-proton-muted">
+              ${DAY_LABELS_MON_FIRST.map(l => `<div class="py-1">${l}</div>`).join('')}
+            </div>
+            <div class="grid grid-cols-7 gap-1">
+              ${cells.map(c => {
+                const meds = getMedicationsForDate(c.dateStr);
+                const isSelected = c.dateStr === state.selectedDate;
+                return `
+                  <button
+                    onclick="state.selectedDate = '${c.dateStr}'; state.viewMode = 'day'; renderApp();"
+                    class="min-h-[68px] sm:min-h-[84px] p-1.5 rounded-xl border text-left flex flex-col justify-between transition ${
+                      isSelected
+                        ? 'bg-proton-rose/15 border-proton-rose'
+                        : c.inCurrentMonth
+                          ? 'bg-proton-surface border-proton-border hover:bg-proton-elevated'
+                          : 'bg-proton-bg/60 border-proton-border/40 opacity-50'
+                    }"
+                  >
+                    <span class="text-xs font-bold ${isSelected ? 'text-proton-rose' : 'text-white'}">${c.dayNum}</span>
+                    <div class="space-y-0.5 w-full overflow-hidden">
+                      ${meds.slice(0, 2).map(m => `
+                        <div class="truncate text-[10px] px-1 py-0.5 rounded ${getColorScheme(m.colorId).bg} ${getColorScheme(m.colorId).text}">
+                          ${escapeHtml(m.time)} ${escapeHtml(m.name)}
+                        </div>
+                      `).join('')}
+                      ${meds.length > 2 ? `<div class="text-[9px] text-proton-muted">+${meds.length - 2}件</div>` : ''}
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      if (state.viewMode === 'week') {
+        const weekDays = getWeekDatesMondayStart(state.selectedDate);
+        return `
+          <div class="flex-1 p-3 sm:p-4 space-y-3 overflow-y-auto pb-24">
+            ${weekDays.map(d => {
+              const meds = getMedicationsForDate(d.dateStr);
+              const isSelected = d.dateStr === state.selectedDate;
+              return `
+                <div class="rounded-2xl border ${isSelected ? 'border-proton-rose/70 bg-proton-surface' : 'border-proton-border bg-proton-surface/70'} p-3.5 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <button onclick="state.selectedDate = '${d.dateStr}'; state.viewMode = 'day'; renderApp();" class="flex items-center gap-2 text-left">
+                      <span class="px-2 py-0.5 rounded-lg text-xs font-bold ${isSelected ? 'bg-proton-rose text-white' : 'bg-proton-elevated text-proton-text'}">
+                        ${d.dayNum}日 (${d.label})
+                      </span>
+                      <span class="text-xs font-mono text-proton-muted">${d.dateStr}</span>
+                    </button>
+                    <span class="text-xs text-proton-muted">${meds.length}件</span>
+                  </div>
+                  ${meds.length === 0 ? `
+                    <div class="text-xs text-proton-muted py-1">予定されている服薬はありません</div>
+                  ` : `
+                    <div class="space-y-1.5">
+                      ${meds.map(m => {
+                        const scheme = getColorScheme(m.colorId);
+                        const taken = state.intakeLogs[`${m.id}_${d.dateStr}`]?.status === 'taken';
+                        return `
+                          <div onclick="state.selectedDate = '${d.dateStr}'; state.detailMedId = '${m.id}'; renderApp();" class="flex items-center justify-between gap-2 p-2.5 rounded-xl border ${scheme.bg} ${scheme.border} cursor-pointer">
+                            <div class="min-w-0">
+                              <div class="text-xs font-bold text-white truncate ${taken ? 'line-through opacity-60' : ''}">${escapeHtml(m.time)} • ${escapeHtml(m.name)}</div>
+                              <div class="text-[11px] text-proton-muted">${escapeHtml(m.dosage)} • ${m.repeatMode === 'repeat' ? '繰り返し' : 'その一回'}</div>
+                            </div>
+                            <button
+                              onclick="toggleMedicationTaken('${m.id}', '${d.dateStr}', event)"
+                              class="px-2.5 py-1 rounded-lg text-[11px] font-semibold border shrink-0 ${taken ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100' : 'bg-proton-bg/70 border-proton-border text-white'}"
+                            >
+                              ${taken ? '✓ 済' : '服用する'}
+                            </button>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  `}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      // 日別タイムライン表示（GMT+9）
+      const meds = getMedicationsForDate(state.selectedDate);
+      const hours = Array.from({ length: 24 }, (_, i) => i);
+      const now = new Date();
+      const jst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+      const nowMinutes = jst.getUTCHours() * 60 + jst.getUTCMinutes();
+
+      return `
+        <div class="flex-1 flex flex-col min-h-0">
+          <div class="px-3 py-1 bg-proton-bg border-b border-proton-border/60 flex items-center justify-between text-[11px] text-proton-muted font-mono">
+            <span>GMT+9</span>
+            <span>${meds.length}件の服薬予定</span>
+          </div>
+
+          <div id="timeline-scroll-container" class="flex-1 overflow-y-auto relative pb-24">
+            <div class="relative" style="height: ${24 * 60}px;">
+              ${hours.map(h => `
+                <div
+                  onclick="openAddModal(${h})"
+                  class="hour-row flex border-b border-proton-border/50 hover:bg-proton-elevated/30 cursor-pointer transition"
+                >
+                  <div class="w-14 sm:w-16 pr-2.5 text-right text-[11px] font-mono text-proton-muted -mt-2 select-none shrink-0">
+                    ${h === 0 ? '' : `${String(h).padStart(2, '0')}:00`}
+                  </div>
+                  <div class="flex-1 border-l border-proton-border/60"></div>
+                </div>
+              `).join('')}
+
+              <!-- 現在時刻インジケーター（ローズライン） -->
+              <div
+                style="top: ${nowMinutes}px;"
+                class="absolute left-14 sm:left-16 right-0 z-10 pointer-events-none flex items-center"
+              >
+                <span class="w-2.5 h-2.5 rounded-full bg-proton-rose -ml-1.5 shadow"></span>
+                <div class="flex-1 h-[2px] bg-proton-rose"></div>
+              </div>
+
+              <!-- 服薬スケジュールカード -->
+              ${meds.map(m => {
+                const [hh, mm] = (m.time || '08:00').split(':').map(Number);
+                const topPx = (hh || 0) * 60 + (mm || 0);
+                const scheme = getColorScheme(m.colorId);
+                const taken = state.intakeLogs[`${m.id}_${state.selectedDate}`]?.status === 'taken';
+                return `
+                  <div
+                    onclick="state.detailMedId = '${m.id}'; renderApp();"
+                    style="top: ${topPx}px; min-height: 48px;"
+                    class="absolute left-16 sm:left-20 right-3 z-10 rounded-xl border px-3 py-2 shadow-lg cursor-pointer backdrop-blur-xs transition hover:brightness-110 flex items-center justify-between gap-2 ${scheme.bg} ${scheme.border}"
+                  >
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5">
+                        <span class="text-xs font-mono font-bold ${scheme.text}">${escapeHtml(m.time)}</span>
+                        <span class="text-xs sm:text-sm font-bold text-white truncate ${taken ? 'line-through opacity-60' : ''}">${escapeHtml(m.name)}</span>
+                      </div>
+                      <div class="text-[11px] text-proton-text/80 truncate">
+                        ${escapeHtml(m.dosage)} • ${m.repeatMode === 'repeat' ? '繰り返し' : 'その一回'}${m.notes ? ` • ${escapeHtml(m.notes)}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      onclick="toggleMedicationTaken('${m.id}', '${state.selectedDate}', event)"
+                      class="px-2.5 py-1 rounded-lg text-[11px] font-semibold border shrink-0 transition ${
+                        taken
+                          ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                          : 'bg-proton-bg/80 hover:bg-proton-bg border-proton-border text-white'
+                      }"
+                    >
+                      ${taken ? '✓ 服薬済' : '完了にする'}
+                    </button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLoginScreen() {
+      const d = state.miAuthDraft;
+      return `
+        <div class="min-h-screen flex flex-col justify-between p-5 sm:p-8 bg-proton-bg">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-proton-rose flex items-center justify-center text-white shadow-lg shadow-proton-rose/30">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 3.104v5.714a2.25 2.25 0 01-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 014.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.393A9.065 9.065 0 0112 15a9.065 9.065 0 00-6.23-.693L5 14.5m14.8.8l1.402 1.402c1.232 1.232.65 3.318-1.067 3.611A48.309 48.309 0 0112 21c-2.773 0-5.491-.235-8.135-.687-1.718-.293-2.3-2.379-1.067-3.61L5 14.5"/>
+                </svg>
+              </div>
+              <span class="font-bold text-lg text-white tracking-tight">MediSync</span>
+            </div>
+            <button
+              onclick="state.showRegionModal = true; renderApp();"
+              class="px-2.5 py-1.5 rounded-xl bg-proton-surface hover:bg-proton-elevated border border-proton-border text-[11px] font-mono text-proton-muted hover:text-white"
+            >
+              地域: ${escapeHtml(state.region.code)}
+            </button>
+          </div>
+
+          <div class="w-full max-w-md mx-auto my-auto py-8">
+            <div class="rounded-3xl bg-proton-surface border border-proton-border p-6 sm:p-7 shadow-2xl space-y-5">
+              <div class="space-y-1">
+                <h1 class="text-xl sm:text-2xl font-bold text-white">MiAuth ログイン</h1>
+                <p class="text-xs text-proton-muted">Misskey アカウントで認証し、セッション間で服薬スケジュールを同期します</p>
+              </div>
+
+              ${state.miAuthStep === 'input' ? `
+                <form onsubmit="handleLoginFormSubmit(event);" class="space-y-4">
+                  <div>
+                    <label class="block text-xs font-semibold text-proton-text mb-1.5">Misskey インスタンスドメイン</label>
+                    <input
+                      type="text"
+                      required
+                      value="${escapeHtml(d.host)}"
+                      oninput="state.miAuthDraft.host = this.value;"
+                      placeholder="misskey.io"
+                      class="w-full bg-proton-elevated border border-proton-border focus:border-proton-purple rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+                    />
+                    <div class="flex flex-wrap items-center gap-1.5 mt-2">
+                      ${QUICK_MISSKEY_INSTANCES.map(inst => `
+                        <button
+                          type="button"
+                          onclick="state.miAuthDraft.host = '${inst}'; renderApp();"
+                          class="px-2.5 py-1 rounded-lg text-xs font-mono border transition ${
+                            (d.host || '').trim().toLowerCase() === inst
+                              ? 'bg-proton-purple/25 border-proton-purple text-white font-semibold'
+                              : 'bg-proton-elevated hover:bg-proton-hover border-proton-border text-proton-muted hover:text-white'
+                          }"
+                        >
+                          ${inst}
+                        </button>
+                      `).join('')}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-semibold text-proton-text mb-1.5">ユーザー名</label>
+                    <input
+                      type="text"
+                      required
+                      value="${escapeHtml(d.username)}"
+                      oninput="state.miAuthDraft.username = this.value;"
+                      placeholder="kenji_med"
+                      class="w-full bg-proton-elevated border border-proton-border focus:border-proton-purple rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    class="w-full py-3 rounded-xl bg-proton-rose hover:bg-proton-roseHover text-white font-semibold text-sm transition fab-shadow"
+                  >
+                    MiAuth でログイン
+                  </button>
+                </form>
+              ` : `
+                <div class="space-y-4">
+                  <div class="p-3.5 rounded-xl bg-proton-elevated border border-proton-border space-y-2 text-xs">
+                    <div class="flex items-center justify-between">
+                      <span class="text-proton-muted">アカウント</span>
+                      <span class="font-mono font-semibold text-white">@${escapeHtml(d.username)}@${escapeHtml(d.host)}</span>
+                    </div>
+                    <div class="flex items-center justify-between">
+                      <span class="text-proton-muted">セッションID</span>
+                      <span class="font-mono text-proton-purple truncate max-w-[180px]">${escapeHtml(d.sessionToken)}</span>
+                    </div>
+                    <div class="pt-1">
+                      <div class="text-proton-muted mb-1">MiAuth 認証リクエストURL</div>
+                      <div class="p-2 rounded-lg bg-proton-bg border border-proton-border/80 font-mono text-[10px] text-proton-text/80 break-all">
+                        ${escapeHtml(d.authUrl)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      onclick="approveMiAuthCallback();"
+                      class="flex-1 py-3 rounded-xl bg-proton-rose hover:bg-proton-roseHover text-white font-semibold text-sm transition fab-shadow"
+                    >
+                      アクセスを許可してログイン
+                    </button>
+                    <button
+                      onclick="state.miAuthStep = 'input'; renderApp();"
+                      class="px-4 py-3 rounded-xl bg-proton-elevated hover:bg-proton-hover text-proton-text text-sm font-medium border border-proton-border"
+                    >
+                      戻る
+                    </button>
+                  </div>
+                </div>
+              `}
+            </div>
+          </div>
+
+          <div class="text-center text-[11px] text-proton-muted">
+            GMT+9 • MiAuth Session Sync • GDPR適用国アクセス制限有効
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFloatingAddButton() {
+      return `
+        <button
+          onclick="openAddModal()"
+          aria-label="服薬スケジュールを追加"
+          title="服薬スケジュールを追加（その一回 / 繰り返す）"
+          class="fixed bottom-6 right-5 sm:right-[calc(50%-26rem+1.5rem)] z-30 w-14 h-14 rounded-full bg-proton-rose hover:bg-proton-roseHover active:scale-95 text-white flex items-center justify-center transition fab-shadow"
+        >
+          <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/>
+          </svg>
+        </button>
+      `;
+    }
+
+    function renderSideDrawer() {
+      if (!state.showDrawer) return '';
+      return `
+        <div class="fixed inset-0 z-50 flex">
+          <div onclick="state.showDrawer = false; renderApp();" class="fixed inset-0 bg-black/65 backdrop-blur-[2px]"></div>
+          <aside class="relative z-10 w-80 max-w-[85vw] bg-proton-surface border-r border-proton-border h-full flex flex-col justify-between p-5 shadow-2xl">
+            <div class="space-y-6 overflow-y-auto">
+              <div class="flex items-center justify-between border-b border-proton-border pb-4">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-8 h-8 rounded-xl bg-proton-rose flex items-center justify-center text-white font-bold">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 3.104v5.714a2.25 2.25 0 01-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 014.5 0m0 0v5.714c0 .597.237 1.17.659 1.591L19.8 15.3M14.25 3.104c.251.023.501.05.75.082M19.8 15.3l-1.57.393A9.065 9.065 0 0112 15a9.065 9.065 0 00-6.23-.693L5 14.5m14.8.8l1.402 1.402c1.232 1.232.65 3.318-1.067 3.611A48.309 48.309 0 0112 21c-2.773 0-5.491-.235-8.135-.687-1.718-.293-2.3-2.379-1.067-3.61L5 14.5"/>
+                    </svg>
+                  </div>
+                  <div>
+                    <div class="font-bold text-white text-sm">MediSync</div>
+                  </div>
+                </div>
+                <button onclick="state.showDrawer = false; renderApp();" class="p-1.5 rounded-lg text-proton-muted hover:text-white hover:bg-proton-elevated">
+                  ✕
+                </button>
+              </div>
+
+              <!-- アカウント＆セッション同期カード -->
+              <div class="p-3.5 rounded-2xl bg-proton-elevated border border-proton-border space-y-2.5">
+                <div class="text-[11px] font-semibold uppercase tracking-wider text-proton-muted">MiAuth アカウント & 同期</div>
+                ${state.session ? `
+                  <div class="text-xs font-bold text-white break-all">${escapeHtml(state.session.handle)}</div>
+                  <div class="text-[11px] text-emerald-300">
+                    ● 別タブ・別セッションと同期中
+                  </div>
+                  ${state.lastSyncedAt ? `
+                    <div class="text-[10px] font-mono text-proton-muted">
+                      最終同期: ${new Date(state.lastSyncedAt).toLocaleTimeString('ja-JP')}
+                    </div>
+                  ` : ''}
+                  <div class="flex gap-2 pt-1">
+                    <button onclick="openMiAuthModal();" class="flex-1 py-1.5 rounded-lg bg-proton-surface hover:bg-proton-hover text-xs font-medium text-white border border-proton-border">
+                      切替
+                    </button>
+                    <button onclick="logoutMiAuth();" class="flex-1 py-1.5 rounded-lg bg-proton-rose/20 hover:bg-proton-rose/30 text-xs font-medium text-rose-200 border border-proton-rose/40">
+                      ログアウト
+                    </button>
+                  </div>
+                ` : `
+                  <div class="text-xs text-proton-muted">未ログインです。MiAuthでログインするとデータが同期されます。</div>
+                  <button onclick="openMiAuthModal();" class="w-full py-2 rounded-xl bg-proton-rose hover:bg-proton-roseHover text-xs font-semibold text-white">
+                    MiAuthログイン
+                  </button>
+                `}
+              </div>
+
+              <!-- ナビゲーション -->
+              <nav class="space-y-1">
+                <button onclick="state.viewMode = 'day'; state.showDrawer = false; renderApp();" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm ${state.viewMode === 'day' ? 'bg-proton-rose/15 text-white font-semibold' : 'text-proton-text hover:bg-proton-elevated'}">
+                  <span>日別タイムライン（GMT+9）</span>
+                  <span class="text-xs font-mono text-proton-muted">${escapeHtml(state.selectedDate)}</span>
+                </button>
+                <button onclick="state.viewMode = 'week'; state.showDrawer = false; renderApp();" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm ${state.viewMode === 'week' ? 'bg-proton-purple/20 text-white font-semibold' : 'text-proton-text hover:bg-proton-elevated'}">
+                  <span>週間スケジュール一覧</span>
+                  <span class="text-xs text-proton-muted">${state.medications.length}件</span>
+                </button>
+                <button onclick="state.viewMode = 'month'; state.showDrawer = false; renderApp();" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm ${state.viewMode === 'month' ? 'bg-proton-rose/15 text-white font-semibold' : 'text-proton-text hover:bg-proton-elevated'}">
+                  <span>月間カレンダー表示</span>
+                  <span class="text-xs text-proton-muted">${escapeHtml(formatYearMonthJp(state.selectedDate))}</span>
+                </button>
+                <button onclick="jumpToToday(); state.showDrawer = false;" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm text-proton-text hover:bg-proton-elevated">
+                  <span>今日へ移動</span>
+                  <span class="text-xs font-mono text-proton-muted">${escapeHtml(getTodayDateStr())}</span>
+                </button>
+                <button onclick="state.showDrawer = false; openAddModal();" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm text-proton-text hover:bg-proton-elevated">
+                  <span>+ 服薬スケジュール追加</span>
+                  <span class="text-[11px] text-proton-rose">単発/繰返</span>
+                </button>
+                <button onclick="state.showDrawer = false; state.showRegionModal = true; renderApp();" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm text-proton-text hover:bg-proton-elevated">
+                  <span>GDPR 地域アクセス制限</span>
+                  <span class="text-xs font-mono text-proton-muted">${escapeHtml(state.region.code)}</span>
+                </button>
+              </nav>
+            </div>
+
+            <div class="text-[11px] text-proton-muted border-t border-proton-border pt-3">
+              GDPR適用国からはアクセス不可 • MiAuth Session Sync
+            </div>
+          </aside>
+        </div>
+      `;
+    }
+
+    function renderMiAuthModal() {
+      if (!state.showMiAuthModal) return '';
+      const d = state.miAuthDraft;
+
+      return `
+        <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div onclick="state.showMiAuthModal = false; renderApp();" class="fixed inset-0 bg-black/75 backdrop-blur-xs"></div>
+          <div class="relative z-10 w-full max-w-md rounded-2xl bg-proton-surface border border-proton-border p-5 sm:p-6 shadow-2xl space-y-5">
+            <div class="flex items-center justify-between border-b border-proton-border pb-3">
+              <div>
+                <h2 class="text-base sm:text-lg font-bold text-white">MiAuth ログイン</h2>
+                <p class="text-xs text-proton-muted">アカウント認証で服薬スケジュールをセッション間同期</p>
+              </div>
+              <button onclick="state.showMiAuthModal = false; renderApp();" class="p-1.5 rounded-lg text-proton-muted hover:text-white hover:bg-proton-elevated">✕</button>
+            </div>
+
+            ${state.session ? `
+              <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2">
+                <div class="text-xs">
+                  <div class="text-emerald-300 font-semibold">現在のログインアカウント</div>
+                  <div class="text-white font-mono">${escapeHtml(state.session.handle)}</div>
+                </div>
+                <button onclick="logoutMiAuth();" class="px-3 py-1.5 rounded-lg bg-proton-elevated hover:bg-proton-hover text-xs text-proton-rose border border-proton-rose/40">
+                  ログアウト
+                </button>
+              </div>
+            ` : ''}
+
+            ${state.miAuthStep === 'input' ? `
+              <div class="space-y-4">
+                <div>
+                  <label class="block text-xs font-semibold text-proton-text mb-1.5">Misskey / MiAuth インスタンスドメイン</label>
+                  <input
+                    type="text"
+                    value="${escapeHtml(d.host)}"
+                    oninput="state.miAuthDraft.host = this.value;"
+                    placeholder="misskey.io"
+                    class="w-full bg-proton-elevated border border-proton-border focus:border-proton-purple rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+                  />
+                  <div class="flex flex-wrap items-center gap-1.5 mt-2">
+                    ${QUICK_MISSKEY_INSTANCES.map(inst => `
+                      <button
+                        type="button"
+                        onclick="state.miAuthDraft.host = '${inst}'; renderApp();"
+                        class="px-2.5 py-1 rounded-lg text-xs font-mono border transition ${
+                          (d.host || '').trim().toLowerCase() === inst
+                            ? 'bg-proton-purple/25 border-proton-purple text-white font-semibold'
+                            : 'bg-proton-elevated hover:bg-proton-hover border-proton-border text-proton-muted hover:text-white'
+                        }"
+                      >
+                        ${inst}
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-proton-text mb-1.5">アカウントユーザー名（同期キーとして使用）</label>
+                  <input
+                    type="text"
+                    value="${escapeHtml(d.username)}"
+                    oninput="state.miAuthDraft.username = this.value;"
+                    placeholder="kenji_med"
+                    class="w-full bg-proton-elevated border border-proton-border focus:border-proton-purple rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+                  />
+                  <p class="text-[11px] text-proton-muted mt-1">
+                    同一アカウント（<span class="font-mono text-proton-text">@${escapeHtml(d.username || 'user')}@${escapeHtml(d.host || 'misskey.io')}</span>）で別タブ・別セッションからログインするとデータが同期されます。
+                  </p>
+                </div>
+
+                <button
+                  onclick="startMiAuthSession();"
+                  class="w-full py-3 rounded-xl bg-proton-rose hover:bg-proton-roseHover text-white font-semibold text-sm transition fab-shadow"
+                >
+                  MiAuth 認証セッションを開始
+                </button>
+              </div>
+            ` : `
+              <div class="space-y-4">
+                <div class="p-3.5 rounded-xl bg-proton-elevated border border-proton-border space-y-2 text-xs">
+                  <div class="flex items-center justify-between">
+                    <span class="text-proton-muted">認証対象アカウント</span>
+                    <span class="font-mono font-semibold text-white">@${escapeHtml(d.username)}@${escapeHtml(d.host)}</span>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span class="text-proton-muted">セッションID</span>
+                    <span class="font-mono text-proton-purple truncate max-w-[190px]">${escapeHtml(d.sessionToken)}</span>
+                  </div>
+                  <div class="pt-1">
+                    <div class="text-proton-muted mb-1">MiAuth 認証URL（シミュレーション）</div>
+                    <div class="p-2 rounded-lg bg-proton-bg border border-proton-border/80 font-mono text-[10px] text-proton-text/80 break-all">
+                      ${escapeHtml(d.authUrl)}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex flex-col sm:flex-row gap-2.5">
+                  <button
+                    onclick="approveMiAuthCallback();"
+                    class="flex-1 py-3 rounded-xl bg-proton-rose hover:bg-proton-roseHover text-white font-semibold text-sm transition fab-shadow"
+                  >
+                    認証を承認してログイン
+                  </button>
+                  <button
+                    onclick="state.miAuthStep = 'input'; renderApp();"
+                    class="px-4 py-3 rounded-xl bg-proton-elevated hover:bg-proton-hover text-proton-text text-sm font-medium border border-proton-border"
+                  >
+                    戻る
+                  </button>
+                </div>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAddModal() {
+      if (!state.showAddModal) return '';
+      const f = state.addForm;
+      const dowLabels = [
+        { dow: 1, label: '月' },
+        { dow: 2, label: '火' },
+        { dow: 3, label: '水' },
+        { dow: 4, label: '木' },
+        { dow: 5, label: '金' },
+        { dow: 6, label: '土' },
+        { dow: 0, label: '日' }
+      ];
+
+      return `
+        <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div onclick="state.showAddModal = false; renderApp();" class="fixed inset-0 bg-black/75 backdrop-blur-xs"></div>
+          <form onsubmit="saveNewMedication(event);" class="relative z-10 w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-proton-surface border border-proton-border p-5 sm:p-6 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between border-b border-proton-border pb-3">
+              <div>
+                <h2 class="text-base sm:text-lg font-bold text-white">服薬スケジュールを挿入</h2>
+                <p class="text-xs text-proton-muted">「その一回（単発）」または「繰り返す」を選択できます</p>
+              </div>
+              <button type="button" onclick="state.showAddModal = false; renderApp();" class="p-1.5 rounded-lg text-proton-muted hover:text-white hover:bg-proton-elevated">✕</button>
+            </div>
+
+            <!-- 繰り返すかその一回か選択（明示的セグメント切替） -->
+            <div class="space-y-1.5">
+              <label class="block text-xs font-semibold text-proton-text">頻度設定（その一回 / 繰り返す）</label>
+              <div class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-proton-bg border border-proton-border">
+                <button
+                  type="button"
+                  onclick="state.addForm.repeatMode = 'once'; renderApp();"
+                  class="py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center justify-center gap-1.5 ${
+                    f.repeatMode === 'once'
+                      ? 'bg-proton-rose text-white shadow'
+                      : 'text-proton-muted hover:text-white'
+                  }"
+                >
+                  <span>その一回</span>
+                  <span class="text-[10px] opacity-80">単発</span>
+                </button>
+                <button
+                  type="button"
+                  onclick="state.addForm.repeatMode = 'repeat'; renderApp();"
+                  class="py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition flex items-center justify-center gap-1.5 ${
+                    f.repeatMode === 'repeat'
+                      ? 'bg-proton-purple text-white shadow'
+                      : 'text-proton-muted hover:text-white'
+                  }"
+                >
+                  <span>繰り返す</span>
+                  <span class="text-[10px] opacity-80">定期</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 繰り返し詳細オプション -->
+            ${f.repeatMode === 'repeat' ? `
+              <div class="p-3.5 rounded-xl bg-proton-elevated/80 border border-proton-purple/40 space-y-3">
+                <div>
+                  <label class="block text-xs font-medium text-proton-text mb-1.5">繰り返しパターン</label>
+                  <div class="grid grid-cols-3 gap-1.5">
+                    ${[
+                      { id: 'daily', label: '毎日' },
+                      { id: 'weekly', label: '毎週（同曜日）' },
+                      { id: 'custom_days', label: '曜日指定' }
+                    ].map(opt => `
+                      <button
+                        type="button"
+                        onclick="state.addForm.repeatFrequency = '${opt.id}'; renderApp();"
+                        class="py-2 px-2 rounded-lg text-xs font-medium border transition ${
+                          f.repeatFrequency === opt.id
+                            ? 'bg-proton-purple/25 border-proton-purple text-white'
+                            : 'bg-proton-surface border-proton-border text-proton-muted hover:text-white'
+                        }"
+                      >
+                        ${opt.label}
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+
+                ${f.repeatFrequency === 'custom_days' ? `
+                  <div>
+                    <label class="block text-xs font-medium text-proton-text mb-1.5">繰り返す曜日</label>
+                    <div class="grid grid-cols-7 gap-1">
+                      ${dowLabels.map(d => {
+                        const active = Array.isArray(f.repeatDays) && f.repeatDays.includes(d.dow);
+                        return `
+                          <button
+                            type="button"
+                            onclick="
+                              const arr = state.addForm.repeatDays || [];
+                              if (arr.includes(${d.dow})) {
+                                if (arr.length > 1) state.addForm.repeatDays = arr.filter(x => x !== ${d.dow});
+                              } else {
+                                state.addForm.repeatDays = [...arr, ${d.dow}];
+                              }
+                              renderApp();
+                            "
+                            class="py-2 rounded-lg text-xs font-bold border transition ${
+                              active ? 'bg-proton-rose border-proton-rose text-white' : 'bg-proton-surface border-proton-border text-proton-muted'
+                            }"
+                          >
+                            ${d.label}
+                          </button>
+                        `;
+                      }).join('')}
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            ` : `
+              <div class="px-3.5 py-2.5 rounded-xl bg-proton-elevated/60 border border-proton-border text-xs text-proton-muted">
+                選択した日付（<span class="text-white font-medium">${escapeHtml(f.dateStr)}</span>）の指定時刻に<strong>その一回だけ</strong>挿入されます。
+              </div>
+            `}
+
+            <!-- 薬剤名・用量 -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-semibold text-proton-text mb-1">薬剤名・服薬内容 *</label>
+                <input
+                  type="text"
+                  required
+                  value="${escapeHtml(f.name)}"
+                  oninput="state.addForm.name = this.value;"
+                  placeholder="例: アムロジピン 5mg / ビタミンD"
+                  class="w-full bg-proton-elevated border border-proton-border focus:border-proton-rose rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+                />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-proton-text mb-1">用量・目安</label>
+                <input
+                  type="text"
+                  value="${escapeHtml(f.dosage)}"
+                  oninput="state.addForm.dosage = this.value;"
+                  placeholder="1錠"
+                  class="w-full bg-proton-elevated border border-proton-border focus:border-proton-rose rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+                />
+              </div>
+            </div>
+
+            <!-- 日付・時刻 -->
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-proton-text mb-1">
+                  ${f.repeatMode === 'repeat' ? '開始日' : '対象日'}
+                </label>
+                <input
+                  type="date"
+                  value="${escapeHtml(f.dateStr)}"
+                  oninput="state.addForm.dateStr = this.value; renderApp();"
+                  class="w-full bg-proton-elevated border border-proton-border rounded-xl px-3 py-2 text-sm text-white font-mono outline-none"
+                />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-proton-text mb-1">服薬時刻（GMT+9）</label>
+                <input
+                  type="time"
+                  value="${escapeHtml(f.time)}"
+                  oninput="state.addForm.time = this.value;"
+                  class="w-full bg-proton-elevated border border-proton-border rounded-xl px-3 py-2 text-sm text-white font-mono outline-none"
+                />
+              </div>
+            </div>
+
+            <!-- ラベルカラー -->
+            <div>
+              <label class="block text-xs font-semibold text-proton-text mb-1.5">カレンダーカラー</label>
+              <div class="flex items-center gap-2.5">
+                ${MED_COLORS.map(c => `
+                  <button
+                    type="button"
+                    onclick="state.addForm.colorId = '${c.id}'; renderApp();"
+                    class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
+                      f.colorId === c.id ? 'bg-proton-elevated border-white text-white' : 'bg-proton-bg border-proton-border text-proton-muted'
+                    }"
+                  >
+                    <span class="w-3 h-3 rounded-full ${c.dot}"></span>
+                    <span>${c.label.split('（')[0]}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <!-- メモ -->
+            <div>
+              <label class="block text-xs font-semibold text-proton-text mb-1">メモ（任意）</label>
+              <input
+                type="text"
+                value="${escapeHtml(f.notes)}"
+                oninput="state.addForm.notes = this.value;"
+                placeholder="食後30分以内・水またはぬるま湯で服用"
+                class="w-full bg-proton-elevated border border-proton-border rounded-xl px-3.5 py-2 text-sm text-white outline-none"
+              />
+            </div>
+
+            <div class="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onclick="state.showAddModal = false; renderApp();"
+                class="px-4 py-2.5 rounded-xl bg-proton-elevated hover:bg-proton-hover text-sm font-medium text-proton-text border border-proton-border"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                class="px-5 py-2.5 rounded-xl bg-proton-rose hover:bg-proton-roseHover text-sm font-semibold text-white transition fab-shadow"
+              >
+                ${f.repeatMode === 'repeat' ? '繰り返しで追加' : 'その一回を追加'}
+              </button>
+            </div>
+          </form>
+        </div>
+      `;
+    }
+
+    function renderDetailModal() {
+      if (!state.detailMedId) return '';
+      const med = state.medications.find(m => m.id === state.detailMedId);
+      if (!med) return '';
+      const dateStr = state.selectedDate || '2026-12-07';
+      const log = state.intakeLogs[`${med.id}_${dateStr}`] || { status: 'pending' };
+      const scheme = getColorScheme(med.colorId);
+
+      return `
+        <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div onclick="state.detailMedId = null; renderApp();" class="fixed inset-0 bg-black/75 backdrop-blur-xs"></div>
+          <div class="relative z-10 w-full max-w-md rounded-2xl bg-proton-surface border border-proton-border p-5 sm:p-6 shadow-2xl space-y-4">
+            <div class="flex items-start justify-between gap-3 border-b border-proton-border pb-3">
+              <div>
+                <div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${scheme.bg} ${scheme.border} ${scheme.text} mb-1">
+                  <span>${med.repeatMode === 'repeat' ? '繰り返しスケジュール' : 'その一回（単発）'}</span>
+                </div>
+                <h2 class="text-lg font-bold text-white">${escapeHtml(med.name)}</h2>
+                <p class="text-xs text-proton-muted font-mono">${escapeHtml(dateStr)} • ${escapeHtml(med.time)} (GMT+9) • ${escapeHtml(med.dosage)}</p>
+              </div>
+              <button onclick="state.detailMedId = null; renderApp();" class="p-1.5 rounded-lg text-proton-muted hover:text-white hover:bg-proton-elevated">✕</button>
+            </div>
+
+            ${med.notes ? `
+              <div class="p-3 rounded-xl bg-proton-elevated border border-proton-border text-xs text-proton-text">
+                ${escapeHtml(med.notes)}
+              </div>
+            ` : ''}
+
+            <div class="space-y-2">
+              <div class="text-xs font-semibold text-proton-muted">服薬ステータス（アカウント同期）</div>
+              <div class="grid grid-cols-3 gap-2">
+                <button onclick="setIntakeStatus('${med.id}', '${dateStr}', 'taken');" class="py-2.5 rounded-xl text-xs font-semibold border transition ${log.status === 'taken' ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200' : 'bg-proton-elevated border-proton-border text-white hover:border-emerald-400/60'}">
+                  ✓ 服薬済
+                </button>
+                <button onclick="setIntakeStatus('${med.id}', '${dateStr}', 'skipped');" class="py-2.5 rounded-xl text-xs font-semibold border transition ${log.status === 'skipped' ? 'bg-amber-500/25 border-amber-400 text-amber-200' : 'bg-proton-elevated border-proton-border text-white hover:border-amber-400/60'}">
+                  スキップ
+                </button>
+                <button onclick="setIntakeStatus('${med.id}', '${dateStr}', 'pending');" class="py-2.5 rounded-xl text-xs font-semibold border transition ${log.status === 'pending' ? 'bg-proton-purple/25 border-proton-purple text-white' : 'bg-proton-elevated border-proton-border text-proton-muted hover:text-white'}">
+                  未記録
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between pt-3 border-t border-proton-border">
+              <button onclick="deleteMedication('${med.id}');" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-proton-rose hover:bg-proton-rose/15 transition">
+                スケジュールを削除
+              </button>
+              <button onclick="state.detailMedId = null; renderApp();" class="px-4 py-2 rounded-xl bg-proton-elevated hover:bg-proton-hover text-xs font-semibold text-white border border-proton-border">
+                閉じる
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderRegionModal() {
+      if (!state.showRegionModal) return '';
+      return `
+        <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div onclick="state.showRegionModal = false; renderApp();" class="fixed inset-0 bg-black/75 backdrop-blur-xs"></div>
+          <div class="relative z-10 w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl bg-proton-surface border border-proton-border p-5 sm:p-6 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between border-b border-proton-border pb-3">
+              <div>
+                <h2 class="text-base sm:text-lg font-bold text-white">GDPR 地域アクセス制限シミュレータ</h2>
+                <p class="text-xs text-proton-muted">GDPR適用国（EU/EEA）からのアクセス禁止動作を検証</p>
+              </div>
+              <button onclick="state.showRegionModal = false; renderApp();" class="p-1.5 rounded-lg text-proton-muted hover:text-white hover:bg-proton-elevated">✕</button>
+            </div>
+
+            <div class="p-3 rounded-xl bg-proton-elevated border border-proton-border text-xs space-y-1">
+              <div class="text-proton-muted">現在の判定地域</div>
+              <div class="font-bold text-white">${escapeHtml(state.region.name)} (${escapeHtml(state.region.code)})</div>
+              <div class="${state.region.isGdpr ? 'text-proton-rose font-semibold' : 'text-emerald-400 font-semibold'}">
+                ${state.region.isGdpr ? '● GDPR適用国：アクセス禁止中' : '● GDPR対象外：アクセス許可中'}
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="text-xs font-semibold text-emerald-300">アクセス許可地域（GDPR対象外）</div>
+              <div class="grid grid-cols-2 gap-1.5">
+                ${NON_GDPR_REGIONS.map(r => `
+                  <button onclick="setRegionSimulation('${r.code}');" class="text-left px-3 py-2 rounded-xl border text-xs transition ${state.region.code === r.code ? 'bg-emerald-500/20 border-emerald-400 text-white font-semibold' : 'bg-proton-elevated border-proton-border text-proton-text hover:bg-proton-hover'}">
+                    ${escapeHtml(r.name)}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <div class="text-xs font-semibold text-proton-rose">GDPR適用国（アクセス禁止テスト）</div>
+              <div class="grid grid-cols-2 gap-1.5">
+                ${GDPR_COUNTRIES.slice(0, 8).map(r => `
+                  <button onclick="setRegionSimulation('${r.code}');" class="text-left px-3 py-2 rounded-xl border text-xs transition ${state.region.code === r.code ? 'bg-proton-rose/25 border-proton-rose text-white font-semibold' : 'bg-proton-elevated border-proton-border text-proton-text hover:bg-proton-hover'}">
+                    ${escapeHtml(r.name)}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="pt-2 flex justify-between items-center">
+              <button onclick="setRegionSimulation('AUTO');" class="text-xs text-proton-muted hover:text-white underline">
+                自動判定に戻す
+              </button>
+              <button onclick="state.showRegionModal = false; renderApp();" class="px-4 py-2 rounded-xl bg-proton-elevated hover:bg-proton-hover text-xs font-semibold text-white border border-proton-border">
+                閉じる
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 9. メイン描画＆初期化
+    // =========================================================================
+    function renderApp() {
+      try {
+        const root = document.getElementById('app');
+        if (!root) return;
+
+        // GDPR適用国からのアクセス禁止チェック
+        if (state.region.isGdpr) {
+          root.innerHTML = renderGdprBlockedScreen() + renderRegionModal();
+          return;
+        }
+
+        // 未ログイン時は直でMiAuthログイン画面を表示
+        if (!state.session) {
+          root.innerHTML = renderLoginScreen() + renderRegionModal();
+          return;
+        }
+
+        // スクロール位置保持
+        const prevScrollTop = document.getElementById('timeline-scroll-container')?.scrollTop;
+
+        root.innerHTML = `
+          ${renderTopHeader()}
+          <main class="flex-1 flex flex-col min-h-0">
+            ${renderTimelineView()}
+          </main>
+          ${renderFloatingAddButton()}
+          ${renderSideDrawer()}
+          ${renderMiAuthModal()}
+          ${renderAddModal()}
+          ${renderDetailModal()}
+          ${renderRegionModal()}
+        `;
+
+        const newContainer = document.getElementById('timeline-scroll-container');
+        if (newContainer) {
+          if (typeof prevScrollTop === 'number' && prevScrollTop > 0) {
+            newContainer.scrollTop = prevScrollTop;
+          } else {
+            // スクリーンショットに合わせて15:00付近に初期スクロール（1時間=60px -> 15*60 = 900px）
+            newContainer.scrollTop = 15 * 60;
+          }
+        }
+      } catch (err) {
+        console.error('Render error:', err);
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      try {
+        detectRegion();
+        restoreSession();
+        initCrossSessionListeners();
+        renderApp();
+      } catch (err) {
+        console.error('Initialization failed:', err);
+      }
+    });
+  </script>
+</body>
+</html>
